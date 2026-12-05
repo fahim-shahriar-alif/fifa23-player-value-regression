@@ -1,0 +1,6 @@
+model,features_k,R2_log,RMSE_log,R2_EUR,median_abs_pct_error
+Mean baseline,0,0.000,1.203,-0.055,64.0
+Raw EUR target,46,,,0.548,117.2
+"Log, all features",46,0.909,0.364,0.811,20.8
+"Log, hill climbing subset",15,0.906,0.369,0.815,21.2
+"Log, simulated annealing subset (final)",14,0.905,0.370,0.814,21.0
