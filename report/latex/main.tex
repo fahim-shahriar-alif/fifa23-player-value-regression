@@ -1,0 +1,305 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{Predicting Football Player Market Value with Multivariate Linear Regression Optimized by Mini-Batch Gradient Descent and Simulated Annealing}
+
+\author{\IEEEauthorblockN{Fahim Shahriar Alif (ID: 2221079)}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Independent University, Bangladesh}\\
+CSE 425: Artificial Intelligence, Section 2}}
+
+\maketitle
+
+\begin{abstract}
+This project estimates the market value of professional football players from the FIFA~23 player dataset using a multivariate linear regression model. The dataset contains numerical, ordinal and nominal categorical attributes. Numerical and ordinal variables are imputed using the median and standardized, nominal variables are one-hot encoded with the first category dropped, and two new categorical variables are engineered for position group and work rate. As market value is highly right-skewed (skewness 7.71), the model predicts $\log(1+\text{value})$. Two optimization techniques have been employed. Mini-batch gradient descent, implemented from scratch, learns the model parameters. Simulated annealing, a local search algorithm, selects the features, which is a discrete problem with $2^{46}$ possible subsets. Simulated annealing found better and more consistent subsets than hill climbing and reduced the model from 46 to 14 features. Thus, strong multicollinearity was removed (the maximum variance inflation factor dropped from 3{,}104 to 5.8), while the test $R^2$ decreased merely from 0.909 to 0.905. The final model explains 90.5\% of the variance of log value on unseen players (5-fold cross-validated $R^2 = 0.908 \pm 0.001$), with a median absolute error of 21\%. However, the most valuable players are under-predicted, which demonstrates the limit of a linear model.
+\end{abstract}
+
+\begin{IEEEkeywords}
+linear regression, gradient descent, simulated annealing, feature selection, local search, sports analytics
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+Clubs and agents need to set a value on each player entering every transfer window. Although market value remains an entirely human concept in the end, it may have a rational cause in observable things like age, skills, physicality and role. This project explores to what degree a player's market value can be estimated by a linear combination of observable attributes, and where such a linear combination falls apart.
+
+The problem formulation is a supervised regression; we apply multivariate linear regression, which is one of the machine learning algorithms taught in the course~\cite{aima,poole}. We aim for a continuous response variable, numeric or low-cardinality categorical features, and also an explanatory model, because every coefficient tells us by how much market value is affected by a single change in one of the features.
+
+Two optimization techniques have been employed in the project, each with a different objective:
+\begin{itemize}
+\item \textbf{Mini-batch gradient descent (MGD)} optimizes the continuous model parameters $\theta$ by minimizing the squared error cost $J(\theta)$.
+\item \textbf{Simulated annealing (SA)}, a local search algorithm, optimizes the discrete decision of which features to employ in the model, which gradient descent is incapable of doing. Hill climbing (HC) acts as a baseline.
+\end{itemize}
+
+The specific objectives are stated in Section~\ref{sec:obj}. Contributions of the work include: (i) an explicit and justified handling of mixed numerical and categorical features; (ii) from-scratch implementation of batch, stochastic and mini-batch gradient descent in NumPy with a learning rate study; (iii) comparison of hill climbing and simulated annealing for feature selection; and (iv) model diagnostics that show where the model works and where it fails.
+
+%=====================================================================
+\section{Literature Review}
+\textbf{Value of a player.} According to Herm \emph{et al.}~\cite{herm}, the crowdsourced market value estimates made by the Transfermarkt community have a high predictive power for real transfer fees. Hence, the estimated market value can be considered as a meaningful goal. M\"uller \emph{et al.}~\cite{muller} estimated the value of 4{,}217 players from the top five European leagues using multilevel regression based on performance and popularity information. They achieved similar accuracy to the crowd with a reproducible model. Behravan and Razavi~\cite{behravan} applied FIFA~20 game ratings, the same kind of data we have, using a support vector regression model trained by particle swarm optimization.
+
+\textbf{Optimization and feature selection.} Gradient descent and its variants, batch, stochastic and mini-batch gradient descent, are the common methods for fitting differentiable models~\cite{ruder}. The selection of input features is another task: it helps avoid overfitting and simplifies interpretation of the model~\cite{guyon}. Kohavi and John~\cite{kohavi} introduced wrapper approaches, which search the space of possible feature sets and evaluate each set in terms of the cross-validated accuracy of the model. They noticed that hill climbing algorithms may converge to bad local minima. This disadvantage is overcome by simulated annealing~\cite{aima,kirkpatrick}, which accepts some worse moves.
+
+\textbf{Gap.} Previous approaches focus solely on being accurate or employ predetermined hand-picked inputs. We use a completely interpretable linear model, taking care to accommodate multiple data types, and utilize wrapper-based feature search where we compare hill climbing against simulated annealing.
+
+%=====================================================================
+\section{Objectives}
+\label{sec:obj}
+\begin{enumerate}
+\item Develop a multiple linear regression model to predict a player's worth based on features, with appropriate handling of numerical, ordinal and nominal variables.
+\item Write the gradient descent algorithm from scratch, choose a learning rate, and make sure that mini-batch gradient descent converges to the optimum (i.e., the least-squares solution).
+\item Apply a local search algorithm (simulated annealing with hill climbing as baseline) to select a small set of features having good conditioning without sacrificing accuracy.
+\item Assess the performance on unseen players using $R^2$, RMSE, MAE and percent error, and pinpoint where a linear assumption does not hold.
+\end{enumerate}
+
+%=====================================================================
+\section{Dataset and Preprocessing}
+
+\subsection{Dataset}
+Our dataset is the FIFA~23 Complete Player Dataset~\cite{kaggle}, scraped from sofifa.com and licensed under CC0. The \texttt{male\_players (legacy).csv} dataset contains one entry per FIFA version, from FIFA~15 up to FIFA~23 (161{,}583 rows, 110 columns). The non-legacy dataset contains multiple entries for each player for each in-season release; this could lead to duplicate entries being leaked into training/test splits, therefore, we use the legacy dataset as recommended by the dataset author. Filtering to \texttt{fifa\_version} = 23 results in 18{,}533 players (snapshot of 26 September 2022). The target variable is the \texttt{value\_eur} column, market value in euros.
+
+\subsection{Data Cleaning}
+The 89 players without \texttt{value\_eur} cannot be used because there is no way to impute the target variable. The 2{,}048 goalkeepers are also excluded from the sample, as they do not have any of the six summary ratings (pace, shooting, passing, dribbling, defending, physic). The separate rating for goalkeepers cannot be used in the same linear model. The final sample includes 16{,}396 outfield players.
+
+\subsection{Target Transformation}
+Market value is distributed between EUR 15{,}000 and EUR 190.5M, with a median of EUR 1.0M and a skewness of 7.71 (see Fig.~\ref{fig:target}). We transform $y = \log(1+\text{value})$ such that the skewness becomes 0.66 and multiplicative differences become additive differences.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{01_target_distribution.png}
+\caption{Distribution of market value before (left) and after (right) the log transform.}
+\label{fig:target}
+\end{figure}
+
+\subsection{Handling Numerical and Categorical Features}
+Each column belongs to a unique group with its treatment (see Table~\ref{tab:features}). Numerical and ordinal variables are imputed using the median in the training set and then standardized, $z = (x-\mu)/\sigma$. Standardization speeds up the gradient descent algorithm and allows coefficient comparison. The ordinal star rating uses only one numeric column since the order is meaningful. Nominal variables are encoded using one-hot encoding with the first category dropped. Otherwise the dummy variables of a feature would sum to the intercept column and make $X^TX$ singular (dummy-variable trap). Two categorical variables were engineered:
+\begin{itemize}
+\item Position code (14 codes) is mapped to \emph{Defender}, \emph{Midfielder} or \emph{Forward}.
+\item Work rate (e.g.\ ``High/Medium'') was split into the attacking and defensive part (Low/Medium/High each).
+\end{itemize}
+Thus, the design matrix consists of 49 columns, 42 numeric and 7 dummies. The reference categories are left foot, Defender, and High attacking and defensive work rate.
+
+\begin{table}[t]
+\caption{Treatment of the 110 columns}
+\label{tab:features}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{2.3cm}p{2.9cm}p{2.4cm}@{}}
+\toprule
+Group & Columns & Treatment \\
+\midrule
+Continuous & age, height, weight, potential, 6 summary + 29 detailed ratings & Median impute, standardize \\
+Ordinal (1--5) & weak foot, skill moves, int.\ reputation & Numeric, standardize \\
+Nominal & preferred foot (2), position group (3), attacking / defensive work rate (3 each) & One-hot, drop first level \\
+Leakage & wage, release clause, \texttt{overall} & Dropped \\
+Identifiers & IDs, names, URLs, dates & Dropped \\
+High cardinality & club, league, nationality & Dropped \\
+Sparse / redundant & tags (93\% empty), nation fields, body type, 27 text position ratings & Dropped \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\texttt{wage\_eur} and \texttt{release\_clause\_eur} are excluded since they depend on the market value (target leakage). \texttt{overall} is a weighted average of the skill ratings that are already included, thus it adds no additional information.
+
+\subsection{Leakage Prevention}
+The data is shuffled using an 80/20 split (13{,}116 training and 3{,}280 test players, seed 42) before preprocessing. The imputer, scaler and encoder (scikit-learn~\cite{sklearn}) are fit only on the training set and applied to the test set. All algorithms used for learning and tuning are implemented in NumPy~\cite{numpy} from scratch. All model selections are done based on the training set alone, with no further tuning on the test set.
+
+%=====================================================================
+\section{Methodology}
+
+\subsection{Model}
+With $x_0 = 1$, the hypothesis and the cost function are
+\begin{equation}
+h_\theta(x) = \theta^T x, \qquad J(\theta) = \frac{1}{2m}\sum_{i=1}^{m}\left(h_\theta(x^{(i)}) - y^{(i)}\right)^2 .
+\end{equation}
+The cost $J$ is convex, so it has only one global minimum. The normal equation $\theta = (X^TX)^{-1}X^Ty$ gives this minimum exactly; we use it only as a reference to check gradient descent.
+
+\subsection{Mini-Batch Gradient Descent}
+The gradient of the cost is $\nabla J(\theta) = \frac{1}{m}X^T(X\theta - y)$, and all weights are updated at the same time:
+\begin{equation}
+\theta := \theta - \alpha\,\frac{1}{b}\,X_B^T\left(X_B\theta - y_B\right),
+\end{equation}
+where $X_B$ is a mini-batch of $b$ players. The training data is shuffled again in every epoch. Batch GD ($b=m$) makes one exact but slow update per epoch, while stochastic GD ($b=1$) makes $m$ fast but noisy updates. Mini-batch GD with $b=64$ makes 205 updates per epoch with a fairly accurate gradient, so we use it~\cite{ruder}. The same function is used for all three versions, only the batch size changes. Training starts from $\theta = 0$ and runs for 100 epochs, and the learning rate $\alpha$ is chosen by experiment (Section~\ref{sec:gdres}).
+
+\subsection{Local Search for Feature Selection}
+We choose a subset of the 46 original features (42 numeric and 4 categorical; each categorical feature is switched on or off as one unit). This gives $2^{46}\approx 7\times10^{13}$ possible subsets, which is a good fit for local search~\cite{aima}. The problem is not differentiable, so gradient descent cannot solve it, and trying every subset is impossible. The local search is set up as follows:
+\begin{itemize}
+\item \textbf{State:} a binary mask $s\in\{0,1\}^{46}$.
+\item \textbf{Neighbor:} flip one random bit (empty models are not allowed).
+\item \textbf{Objective (minimized):}
+\begin{equation}
+f(s) = \text{CV-RMSE}(s) + \lambda\,k(s), \qquad \lambda = 0.001,
+\end{equation}
+where CV-RMSE is the 5-fold cross-validated RMSE on the training set and $k(s)$ is the number of features.
+\end{itemize}
+Without the penalty, adding a feature almost never makes least squares worse, so the search would keep nearly all features. With $\lambda=0.001$, a feature stays only if it lowers CV-RMSE by at least 0.001 log-units (about 0.1\% of value).
+
+\textbf{Hill climbing} moves to a neighbor only if it lowers $f$, so it stops at the first local optimum it reaches. \textbf{Simulated annealing}~\cite{kirkpatrick} always accepts a better neighbor, and accepts a worse one with probability $e^{-\Delta/T}$, where $\Delta>0$ is how much $f$ increases. The temperature starts at $T_0 = 0.02$ and is multiplied by 0.995 after every step, for 1{,}500 iterations (final $T\approx10^{-5}$). SA keeps the best state it has seen.
+
+Inside the search, each subset is fitted with the exact least-squares solver. Since $J$ is convex, it reaches the same minimum as gradient descent but much faster, which matters because thousands of subsets are scored. The final model is then trained with MGD. For each seed, both methods use the same starting mask, neighbors and number of iterations, so the only difference between them is the acceptance rule. Each method is run from five random starts.
+
+\subsection{Evaluation}
+On the log scale we report $R^2$, RMSE and MAE. In euros, after converting back with $e^{\hat y}-1$, we report $R^2$, MAE and the median absolute percentage error. The baselines are a model that always predicts the mean and the same regression trained on raw euro values. Stability is checked with 5-fold cross-validation, and the model assumptions are checked with residual plots, a Q-Q plot and variance inflation factors (VIF).
+
+%=====================================================================
+\section{Experimental Results}
+
+\subsection{Gradient Descent}
+\label{sec:gdres}
+In Fig.~\ref{fig:lr} (left), the cost incurred by MGD is plotted versus the number of epochs for five different learning rates. $\alpha = 0.001$ and $0.003$ are still far from the optimal one even after 100 epochs and $\alpha = 0.1$ oscillates. $\alpha = 0.03$ converges to $J = 0.06380$, which is within 0.0002 of the normal-equation minimum $J^* = 0.06359$, and is therefore chosen. Batch GD diverges for $\alpha = 0.3$ (Fig.~\ref{fig:lr}, right). It is an example of overshooting due to too large a step.
+
+In 30 epochs (Table~\ref{tab:gd}), batch GD performs 30 iterations and still remains far from $J^*$. Stochastic GD got very close to $J^*$ but required 393{,}480 iterations and about 30 times more time than MGD. MGD achieved almost the same cost with 6{,}150 iterations in 0.22~s.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{04_learning_rate.png}
+\caption{Left: MGD cost per epoch for five learning rates (dashed line: $J^*$). Right: batch GD diverges with $\alpha=0.3$.}
+\label{fig:lr}
+\end{figure}
+
+\begin{table}[t]
+\caption{Gradient descent variants after 30 epochs ($J^*=0.06359$)}
+\label{tab:gd}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Variant ($b$, $\alpha$) & Updates & Time (s) & Gap to $J^*$ \\
+\midrule
+Batch ($m$, 0.1) & 30 & 0.48 & 2.47152 \\
+Stochastic (1, 0.001) & 393{,}480 & 6.29 & 0.00055 \\
+Mini-batch (64, 0.03) & 6{,}150 & 0.22 & 0.00062 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+MGD applied to all 49 columns achieves the minimum cost, yet individual weights are different from the normal-equation weights by up to 0.142. The reason is multicollinearity. The condition number of the feature correlation matrix equals 63{,}255, and 30 out of 49 columns have VIF $>10$; the summary ratings exceed 1{,}000 because they are computed from the detailed ratings.
+
+\subsection{Feature Selection Using Local Search}
+Fig.~\ref{fig:ls} compares both algorithms. From the same starting point, the HC algorithm converges quickly but ends up in a local optimum (0.3782). The SA algorithm also accepts worse states during high temperature and finally converges to a better set of features (0.3768). In five starts, the SA algorithm performed better with a lower average objective (0.3770 versus 0.3778) and a better worst case (0.3777 versus 0.3790). SA found the best objective value (0.3768) from four starts and HC from one. In one start, HC was ahead of SA only marginally, which shows that SA is stochastic and several runs are necessary.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{06_local_search.png}
+\caption{Left: objective per iteration from the same start; SA (current and best-so-far) escapes the local optimum where hill climbing stops. The dotted line is the SA temperature. Right: final objective of both methods from five random starts.}
+\label{fig:ls}
+\end{figure*}
+
+The selected model includes 14 features: age, potential, pace, heading accuracy, short passing, ball control, reactions, stamina, strength, vision, composure, skill moves, international reputation and position group. The condition number reduces from 63{,}255 to 46 and the maximum VIF reduces from 3{,}104 to 5.8. MGD and normal-equation weights become equal within 0.01, so the coefficients are stable. Changing the penalty factor demonstrates the trade-off between size and accuracy: $\lambda = 0$, 0.0005, 0.001 and 0.002 lead to 35, 16, 14 and 11 features with CV-RMSE of 0.3579, 0.3610, 0.3628 and 0.3693, respectively.
+
+\subsection{Predictive Performance}
+Table~\ref{tab:results} illustrates test-set performance. The raw euros model performance is merely $R^2 = 0.548$ and its median error is 117\%, as a few superstars control the squared error. The logarithmized target boosts $R^2$ to 0.81 in euros. The SA-selected model decreases $R^2$ by merely 0.004 compared to all features while using 70\% fewer features. $R^2 = 0.908\pm0.001$, RMSE $= 0.363\pm0.006$ and MAE $= 0.275\pm0.005$ are obtained for the five-fold cross-validation of the selected model.
+
+\begin{table}[t]
+\caption{Test-set performance (3{,}280 players)}
+\label{tab:results}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Model & $k$ & $R^2_{\log}$ & RMSE$_{\log}$ & $R^2_{\text{EUR}}$ & MdAPE \\
+\midrule
+Mean baseline & 0 & 0.000 & 1.203 & $-$0.055 & 64.0\% \\
+Raw EUR target & 46 & -- & -- & 0.548 & 117.2\% \\
+Log, all features & 46 & 0.909 & 0.364 & 0.811 & 20.8\% \\
+Log, HC subset & 15 & 0.906 & 0.369 & 0.815 & 21.2\% \\
+\textbf{Log, SA subset} & \textbf{14} & \textbf{0.905} & \textbf{0.370} & \textbf{0.814} & \textbf{21.0\%} \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\scriptsize $k$: features; MdAPE: median absolute \% error in euros.\\ MGD used for all log models.}
+\end{table}
+
+\subsection{Diagnostics}
+Fig.~\ref{fig:diag} checks the assumptions of the regression on the test set. The predictions follow the diagonal line closely. The residuals are centered near zero (mean $-0.019$) and their spread is almost the same for all fitted values, since the correlation between $|$residual$|$ and the fitted value is only 0.076. The histogram of residuals is bell-shaped, but in the Q-Q plot both tails bend away from the line, which means there are more large errors than a normal distribution would give. When the test players are split into five groups by actual value, the median error is lowest for mid-priced players (about 18\% for EUR 0.8M--2.5M). The most valuable group is under-predicted, with a median ratio of prediction to actual value of 0.86. For example, Vin\'icius Jr.\ is worth EUR 109M but is predicted at EUR 69M.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{07_diagnostics.png}
+\caption{Diagnostics on the test set: predicted vs.\ actual, residuals vs.\ fitted, residual histogram and normal Q-Q plot.}
+\label{fig:diag}
+\end{figure}
+
+\subsection{Interpretation}
+Since the inputs are standardized and the target is a log, $e^{\theta_j}-1$ is the percentage change in the predicted value when feature $j$ increases by one standard deviation and the other features stay fixed (Fig.~\ref{fig:coef}). The strongest effects are:
+\begin{itemize}
+\item \textbf{Potential:} +66\% per 6.2 points. This is by far the strongest effect, because clubs pay for what a player can become.
+\item \textbf{Reactions:} +33\%. \textbf{Ball control:} +21\%. \textbf{International reputation:} +10\%.
+\item \textbf{Age:} $-$13\% per 4.6 years, for players with the same potential.
+\end{itemize}
+The position effects must be read with care: with the same skill ratings, forwards and midfielders are valued 11--14\% lower than defenders, because attacking players already get high ratings in ball control and passing. The small negative weight of vision comes from its overlap with passing and ball control. All of these effects are associations, not causes.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{08_coefficients.png}
+\caption{Effect of each selected feature: \% change in predicted value per +1 SD (or relative to the reference category).}
+\label{fig:coef}
+\end{figure}
+
+%=====================================================================
+\section{Discussion}
+The results lead to three main points. First, the transformation of the target matters more than any setting of the optimizer: the log transform raises $R^2$ in euros from 0.55 to 0.81. Second, mini-batch GD is an efficient optimizer for this convex problem and reaches the exact optimum in few epochs, while the learning rate study shows both slow convergence and divergence. Third, local search is useful even though the model itself is convex, because choosing features is a separate, discrete problem. Since SA can accept worse moves, it found better and more consistent subsets than hill climbing, and the selected model is much better conditioned.
+
+%=====================================================================
+\section{AI Ethics and Governance}
+\textbf{Data and privacy.} The dataset is public (CC0) and only contains names and game ratings of professional players, so there is no sensitive personal data. It is used only for research, and no new personal data was collected.
+
+\textbf{Bias and fairness.} The target is an estimate made by EA Sports, not a real transfer fee. If EA rates some players unfairly (for example by league, nationality or position), the model learns the same bias. Goalkeepers are not covered at all, so the model should not be used to judge players it does not represent.
+
+\textbf{Responsible use.} A player's valuation can affect his career and contract. The model should support human decisions, not replace them, and its known errors (a median error of 21\% and the under-valuation of stars) must be told to anyone who uses it.
+
+\textbf{Transparency.} A linear model with standardized inputs can be fully explained, since every coefficient has a clear meaning (Fig.~\ref{fig:coef}). This follows the transparency and responsibility principles that are common in AI ethics guidelines~\cite{jobin}. The code, random seeds and data split are fixed and shared, so the results can be reproduced. The use of AI assistance in this project is disclosed in the Acknowledgment.
+
+%=====================================================================
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Stars are under-predicted.} The value of elite players grows faster than a linear model can follow, and age and potential interact with each other.
+\item \textbf{Heavy tails.} The residuals have heavier tails than a normal distribution, so normal-based prediction intervals would be too narrow for unusual players.
+\item \textbf{Back-transform bias.} $e^{\hat y}-1$ estimates the median value, not the mean value.
+\item \textbf{Scope.} Goalkeepers, clubs, leagues and nationalities are left out, although they affect real prices.
+\item \textbf{Target.} The target is EA Sports' in-game estimate at one point in time, not real transfer fees.
+\item \textbf{Penalty choice.} The selected subset depends on $\lambda$, which we chose by looking at the trade-off and not by nested cross-validation.
+\end{itemize}
+Possible extensions are polynomial and interaction terms (e.g.\ age $\times$ potential), league strength as an ordinal feature, a separate model for goalkeepers, and choosing $\lambda$ by nested cross-validation.
+
+%=====================================================================
+\section{Conclusion}
+We built an interpretable multivariate linear regression model of FIFA~23 player market values, with proper handling of mixed numerical and categorical data. Mini-batch gradient descent, written from scratch, learned the weights and reached the exact least-squares optimum much more efficiently than batch or stochastic gradient descent. Simulated annealing solved the discrete feature selection problem better and more consistently than hill climbing. It reduced the model to 14 features and removed the strong multicollinearity with almost no loss in accuracy. The final model explains about 90\% of the variance of log market value, with a typical error of 21\%. It works best for typical players and fails for superstars, whose value grows faster than a linear model in log space can show.
+
+%=====================================================================
+\section*{Author's Contribution}
+This is an individual project. Fahim Shahriar Alif (ID 2221079) selected the dataset, defined the problem, typed and ran all of the code on Google Colab, checked the outputs, took the execution evidence, wrote the Introduction, Literature Review, Objectives, Dataset and Preprocessing sections and parts of the Experimental Results, and reviewed the whole report.
+
+\section*{Acknowledgment}
+The author thanks the Department of Computer Science and Engineering, Independent University, Bangladesh (IUB), and the course instructor, Dr.\ Rashedur Rahman, for guidance throughout CSE~425 and for feedback on the project proposal. The author also thanks Stefano Leone for publishing the FIFA~23 player dataset under a public-domain license.
+
+\textbf{Use of AI tools.} With the permission of the course instructor, Claude (Anthropic), an AI assistant, was used in this project. It helped design and explain the code, which the author typed and ran block by block on Google Colab. It also provided outlines and fact checks for the sections written by the author, and drafted the Methodology, parts of the Experimental Results (Diagnostics and Interpretation), Discussion, AI Ethics and Governance, Limitations, Conclusion and Abstract in a style matching the author's sections. The author reviewed all code, results and text and takes full responsibility for the content of this work.
+
+%=====================================================================
+\begin{thebibliography}{99}
+\bibitem{aima} S. Russell and P. Norvig, \emph{Artificial Intelligence: A Modern Approach}, 3rd ed. Upper Saddle River, NJ, USA: Prentice Hall, 2010.
+\bibitem{poole} D. Poole and A. Mackworth, \emph{Artificial Intelligence: Foundations of Computational Agents}, 3rd ed. Cambridge, U.K.: Cambridge Univ. Press, 2023.
+\bibitem{herm} S. Herm, H.-M. Callsen-Bracker, and H. Kreis, ``When the crowd evaluates soccer players' market values: Accuracy and evaluation attributes of an online community,'' \emph{Sport Manage. Rev.}, vol. 17, no. 4, pp. 484--492, 2014.
+\bibitem{muller} O. M\"uller, A. Simons, and M. Weinmann, ``Beyond crowd judgments: Data-driven estimation of market value in association football,'' \emph{Eur. J. Oper. Res.}, vol. 263, no. 2, pp. 611--624, 2017.
+\bibitem{behravan} I. Behravan and S. M. Razavi, ``A novel machine learning method for estimating football players' value in the transfer market,'' \emph{Soft Comput.}, vol. 25, pp. 2499--2511, 2021.
+\bibitem{ruder} S. Ruder, ``An overview of gradient descent optimization algorithms,'' arXiv:1609.04747, 2016.
+\bibitem{guyon} I. Guyon and A. Elisseeff, ``An introduction to variable and feature selection,'' \emph{J. Mach. Learn. Res.}, vol. 3, pp. 1157--1182, 2003.
+\bibitem{kohavi} R. Kohavi and G. H. John, ``Wrappers for feature subset selection,'' \emph{Artif. Intell.}, vol. 97, no. 1--2, pp. 273--324, 1997.
+\bibitem{kirkpatrick} S. Kirkpatrick, C. D. Gelatt, and M. P. Vecchi, ``Optimization by simulated annealing,'' \emph{Science}, vol. 220, no. 4598, pp. 671--680, 1983.
+\bibitem{kaggle} S. Leone, ``FIFA 23 complete player dataset,'' Kaggle, 2023. [Online]. Available: \url{https://www.kaggle.com/datasets/stefanoleone992/fifa-23-complete-player-dataset}
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{numpy} C. R. Harris \emph{et al.}, ``Array programming with NumPy,'' \emph{Nature}, vol. 585, pp. 357--362, 2020.
+\bibitem{jobin} A. Jobin, M. Ienca, and E. Vayena, ``The global landscape of AI ethics guidelines,'' \emph{Nat. Mach. Intell.}, vol. 1, pp. 389--399, 2019.
+\end{thebibliography}
+
+\end{document}
