@@ -75,4 +75,4 @@ Requirements: Python 3, NumPy, pandas, matplotlib, seaborn, SciPy and scikit-lea
 
 ## Author
 
-Fahim Shahriar Alif (2221079). Course instructor: Dr. Rashedur Rahman.
+Fahim Shahriar Alif (2221079), CSE 425 Section 2. Course instructor: Dr. Rashedur Rahman.
